@@ -24,7 +24,7 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSMotionUsageDescription: Lactus zobrazí kroky, aktivitu a absolutní výšku jen na obrazovce. Nic se neukládá ani neodesílá.
+        NSMotionUsageDescription: Lactus zobrazí kroky, aktivitu, tlak vzduchu a výšku jen na obrazovce. Nic se neukládá ani neodesílá.
         NSLocationWhenInUseUsageDescription: Lactus zobrazí údaje z GNSS (poloha, přesnost, výška, rychlost) jen na obrazovce. Nic se neukládá ani neodesílá.
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false

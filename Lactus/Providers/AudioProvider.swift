@@ -2,7 +2,7 @@ import AVFAudio
 import Foundation
 import Observation
 
-/// Zvuková cesta přes AVAudioSession. Aplikace nikdy nenahrává, takže hladina mikrofonu je záměrně v šedé zóně.
+/// Zvuková cesta přes AVAudioSession. Lactus nikdy nenahrává, takže hladinu mikrofonu záměrně nečte.
 @Observable @MainActor
 final class AudioProvider: SensorProvider {
     let id = "audio"
@@ -17,7 +17,8 @@ final class AudioProvider: SensorProvider {
 
     func start() {
         do {
-            try session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+            // .ambient se se zvukem jiných aplikací mísí sám, volba .mixWithOthers k němu nepatří.
+            try session.setCategory(.ambient, mode: .default, options: [])
             try session.setActive(true)
             activationError = nil
         } catch {
@@ -50,7 +51,8 @@ final class AudioProvider: SensorProvider {
         var m: [Metric] = []
 
         m.append(.available("volume", "Hlasitost výstupu", Fmt.percent(Double(session.outputVolume) * 100, 0),
-                            source: "AVAudioSession.outputVolume"))
+                            source: "AVAudioSession.outputVolume",
+                            info: "Poloha systémového posuvníku hlasitosti (0–100 %), ne hlasitost v decibelech. Každý výstup (reproduktor, sluchátka) si pamatuje vlastní hodnotu."))
 
         let outputs = session.currentRoute.outputs
         m.append(.available("outputs", "Výstup",
@@ -65,30 +67,37 @@ final class AudioProvider: SensorProvider {
         if let available = session.availableInputs, !available.isEmpty {
             m.append(.available("availinputs", "Dostupné mikrofony",
                                 available.map { "\($0.portName) (\(portText($0.portType)))" }.joined(separator: "\n"),
-                                source: "AVAudioSession.availableInputs"))
+                                source: "AVAudioSession.availableInputs",
+                                info: "Seznam vstupů, které by šly použít. Číst ho jde bez souhlasu, protože z mikrofonu nic nenahrává."))
         }
         m.append(.available("other", "Hraje jiná aplikace", session.isOtherAudioPlaying ? "Ano" : "Ne",
-                            source: "AVAudioSession.isOtherAudioPlaying"))
+                            source: "AVAudioSession.isOtherAudioPlaying",
+                            info: "Jen ano nebo ne. Která aplikace hraje a co, iOS neřekne."))
         m.append(.available("sr", "Vzorkovací frekvence", Fmt.num(session.sampleRate, 0) + " Hz",
-                            source: "AVAudioSession.sampleRate"))
-        m.append(.available("latency", "Latence výstup / vstup",
-                            "\(Fmt.num(session.outputLatency * 1000, 1)) ms / \(Fmt.num(session.inputLatency * 1000, 1)) ms",
-                            source: "AVAudioSession.outputLatency"))
+                            source: "AVAudioSession.sampleRate",
+                            info: "Frekvence, na které teď běží zvuková cesta. Mění se podle výstupu (reproduktor, Bluetooth, USB)."))
+        var latency = "\(Fmt.num(session.outputLatency * 1000, 1)) ms"
+        if !inputs.isEmpty { latency += " / vstup \(Fmt.num(session.inputLatency * 1000, 1)) ms" }
+        m.append(.available("latency", "Latence výstupu", latency,
+                            source: "AVAudioSession.outputLatency",
+                            info: "Zpoždění, které hlásí ovladač zvuku. U Bluetooth sluchátek bývá výrazně vyšší než u reproduktoru. Lactus nahrávací kategorii nepoužívá, takže vstupní latenci ukáže jen tehdy, když je nějaký vstup aktivní."))
         m.append(.available("buffer", "I/O buffer", Fmt.num(session.ioBufferDuration * 1000, 1) + " ms",
                             source: "AVAudioSession.ioBufferDuration"))
         m.append(.available("channels", "Kanály výstupu", "\(session.outputNumberOfChannels) (max \(session.maximumOutputNumberOfChannels))",
                             source: "AVAudioSession.outputNumberOfChannels"))
         m.append(.available("micperm", "Oprávnění k mikrofonu", recordPermissionText(AVAudioApplication.shared.recordPermission),
-                            source: "AVAudioApplication.recordPermission"))
+                            source: "AVAudioApplication.recordPermission",
+                            info: "Stav se dá přečíst bez ptaní. Lactus o mikrofon nikdy nežádá, takže tu skoro vždy bude „Nežádáno“."))
         if let err = activationError {
             m.append(.derived("err", "Aktivace relace", "selhala", note: err))
         }
 
         m += [
-            .unavailable("miclevel", "Hladina mikrofonu (dB)",
-                         "Vyžadovalo by oprávnění a trvalý záznam. Lactus záměrně nenahrává."),
-            .unavailable("hpbattery", "Baterie sluchátek", "Bez veřejného API; systém ji ukazuje jen ve widgetu Baterie."),
-            .unavailable("spl", "Hlasitost v dB SPL", "Hodnota je jen v Zdraví › Sluch, bez API pro čtení v reálném čase."),
+            .declined("miclevel", "Hladina mikrofonu (dB)",
+                      "Jde přes záznam se souhlasem k mikrofonu (AVAudioRecorder, AVAudioEngine). Lactus ale záměrně nic nenahrává."),
+            .unavailable("hpbattery", "Baterie sluchátek", "Bez veřejného API; ukazuje ji jen systém (widget Baterie, Nastavení › Bluetooth)."),
+            .declined("spl", "Hlasitost ve sluchátkách v dB SPL",
+                      "Živě ji iOS nedává. Uložené vzorky (sluchátka, okolí) jsou ve Zdraví a šly by číst přes HealthKit se souhlasem. Lactus HealthKit nepoužívá."),
             .unavailable("spktemp", "Teplota reproduktoru", "Bez API."),
         ]
 

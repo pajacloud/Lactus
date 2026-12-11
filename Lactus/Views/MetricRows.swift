@@ -1,30 +1,74 @@
 import Charts
 import SwiftUI
 
-struct MetricRow: View {
-    let metric: Metric
+extension AccessKind {
+    /// Každá barva má jednu roli: říká, co hodnota potřebuje.
+    var color: Color {
+        switch self {
+        case .open: return .green
+        case .consent: return .orange
+        case .entitlement: return .purple
+        case .declined: return .blue
+        case .closed, .hardware: return .gray
+        }
+    }
+}
+
+/// Barevná značka přístupu na začátku řádku.
+struct AccessGlyph: View {
+    let kind: AccessKind
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(metric.name)
-                if let source = metric.source {
-                    Text(source)
-                        .font(.caption2)
-                        .monospaced()
-                        .foregroundStyle(.tertiary)
+        Image(systemName: kind.symbol)
+            .font(.footnote)
+            .foregroundStyle(kind.color)
+            .frame(width: 20)
+            .accessibilityLabel(kind.title)
+    }
+}
+
+/// Odkaz na jednu metriku jednoho poskytovatele. List „i“ si podle něj čte živou hodnotu.
+struct MetricRef: Identifiable, Hashable {
+    let provider: String
+    let metric: String
+    var id: String { provider + "/" + metric }
+}
+
+struct MetricRow: View {
+    let metric: Metric
+    let onInfo: () -> Void
+
+    var body: some View {
+        Button(action: onInfo) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                AccessGlyph(kind: metric.access.kind)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(metric.name)
+                        .foregroundStyle(.primary)
+                    if let source = metric.source {
+                        Text(source)
+                            .font(.caption2)
+                            .monospaced()
+                            .foregroundStyle(.tertiary)
+                    }
+                    if case .derived(_, let note) = metric.status {
+                        Text(note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                if case .derived(_, let note) = metric.status {
-                    Text(note)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 8)
+                valueView
+                    .multilineTextAlignment(.trailing)
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: 8)
-            valueView
-                .multilineTextAlignment(.trailing)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+        .accessibilityHint("Ukáže původ hodnoty a co k ní je potřeba")
     }
 
     @ViewBuilder
@@ -44,7 +88,7 @@ struct MetricRow: View {
             }
         case .permissionNeeded(let reason):
             VStack(alignment: .trailing, spacing: 2) {
-                Label("Vyžaduje souhlas", systemImage: "hand.raised")
+                Text("Vyžaduje souhlas")
                     .font(.subheadline)
                     .foregroundStyle(.orange)
                 Text(reason)
@@ -57,35 +101,41 @@ struct MetricRow: View {
     }
 }
 
-/// Řádek šedé zóny: název, důvod a štítek, zda jde o limit iOS nebo tohoto zařízení.
+/// Řádek mimo dosah: název a důvod. Vlevo buď značka přístupu, nebo ikona sekce, ze které je.
 struct GrayMetricRow: View {
     let metric: Metric
+    var symbol: String? = nil
+    let onInfo: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(metric.name)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(tag)
-                    .font(.caption2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.quaternary, in: Capsule())
-                    .foregroundStyle(.secondary)
+        Button(action: onInfo) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                } else {
+                    AccessGlyph(kind: metric.access.kind)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(metric.name)
+                        .foregroundStyle(.secondary)
+                    if let reason = metric.reason {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
             }
-            if let reason = metric.reason {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-    }
-
-    private var tag: String {
-        if case .unsupported = metric.status { return "toto zařízení" }
-        return "iOS neposkytuje"
     }
 }
 

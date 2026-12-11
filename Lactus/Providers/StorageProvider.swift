@@ -14,9 +14,11 @@ final class StorageProvider: SensorProvider {
 
     func start() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func stop() {
@@ -39,25 +41,29 @@ final class StorageProvider: SensorProvider {
 
         do {
             let v = try url.resourceValues(forKeys: keys)
-            if let total = v.volumeTotalCapacity {
+            if let total = v.volumeTotalCapacity, total > 0 {
                 m.append(.available("total", "Celková kapacita", Fmt.bytes(Int64(total)),
-                                    source: "volumeTotalCapacity"))
+                                    source: "volumeTotalCapacity",
+                                    info: "Kapacita datového svazku, na kterém jsou aplikace a vaše data. Bývá o něco menší než číslo z krabice."))
                 if let important = v.volumeAvailableCapacityForImportantUsage {
                     m.append(.available("important", "Volné (důležitá data)", Fmt.bytes(important),
-                                        source: "volumeAvailableCapacityForImportantUsage"))
-                    let used = Int64(total) - important
+                                        source: "volumeAvailableCapacityForImportantUsage",
+                                        info: "Kolik místa by iOS uvolnil pro něco, co uživatel výslovně chce (fotka, stažení na ťuknutí). Počítá i s mezipamětí, kterou systém umí smazat."))
+                    let used = max(0, Int64(total) - important)
                     m.append(.derived("used", "Obsazeno",
                                       Fmt.bytes(used) + " (" + Fmt.percent(Double(used) / Double(total) * 100, 0) + ")",
-                                      note: "celkem − volné pro důležitá data; zahrnuje i smazatelnou mezipaměť"))
+                                      note: "celkem − volné pro důležitá data; smazatelná mezipaměť se nepočítá"))
                 }
             }
             if let avail = v.volumeAvailableCapacity {
-                m.append(.available("avail", "Volné (bez mazání mezipaměti)", Fmt.bytes(Int64(avail)),
-                                    source: "volumeAvailableCapacity"))
+                m.append(.available("avail", "Volné hned teď", Fmt.bytes(Int64(avail)),
+                                    source: "volumeAvailableCapacity",
+                                    info: "Místo volné bez mazání čehokoli. Bývá menší než volné pro důležitá data, protože část místa drží mezipaměť."))
             }
             if let opp = v.volumeAvailableCapacityForOpportunisticUsage {
                 m.append(.available("opp", "Volné (nepovinná data)", Fmt.bytes(opp),
-                                    source: "volumeAvailableCapacityForOpportunisticUsage"))
+                                    source: "volumeAvailableCapacityForOpportunisticUsage",
+                                    info: "Kolik místa iOS dá věcem, které počkají (stahování na pozadí, předem načtený obsah)."))
             }
             if let name = v.volumeName {
                 m.append(.available("name", "Název svazku", name, source: "volumeName"))
@@ -77,7 +83,8 @@ final class StorageProvider: SensorProvider {
             .unavailable("breakdown", "Rozpis podle aplikací a kategorií",
                          "Sandbox: aplikace vidí jen vlastní kontejner. Rozpis je jen v Nastavení › Obecné › Úložiště."),
             .unavailable("health", "Zdraví NAND / počet přepisů", "Bez veřejného API."),
-            .unavailable("speed", "Rychlost čtení a zápisu", "Bez API; měřit lze jen vlastní soubory, což úložiště opotřebovává."),
+            .declined("speed", "Rychlost čtení a zápisu",
+                      "API přímo není, šlo by to změřit zápisem vlastního velkého souboru. Lactus to nedělá, protože by tím úložiště zbytečně opotřebovával."),
             .unavailable("vendor", "Výrobce a model paměti", "Bez veřejného API."),
         ]
 

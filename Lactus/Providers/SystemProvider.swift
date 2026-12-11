@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import os
 
 /// CPU, paměť, teplota a doba běhu. Používá jen veřejné Mach API (host_statistics64,
 /// host_processor_info, task_info, thread_info) a ProcessInfo.
@@ -13,7 +14,11 @@ final class SystemProvider: SensorProvider {
     private(set) var series: [MetricSeries] = []
 
     private var timer: Timer?
-    private var thermalObserver: NSObjectProtocol?
+    private var pressureSource: DispatchSourceMemoryPressure?
+    private var lastPressure: DispatchSource.MemoryPressureEvent?
+    private var lastPressureDate: Date?
+    /// Host port si držíme jednou. Každé volání mach_host_self() přidává referenci, kterou by bylo potřeba uvolnit.
+    private let host = mach_host_self()
     private var previousTicks: [CPUTicks] = []
     private var cpuReadError: kern_return_t?
     private var cpuHistory: [Sample] = []
@@ -41,21 +46,32 @@ final class SystemProvider: SensorProvider {
 
     func start() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        // Jediný takt 1 s. Teplotní stupeň se čte při každém tiku, vlastní notifikace by rozbila
+        // interval mezi vzorky CPU.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
-        thermalObserver = NotificationCenter.default.addObserver(
-            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refresh() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            // Fronta je .main, takže jsme na hlavním vlákně.
+            MainActor.assumeIsolated {
+                guard let self, let event = self.pressureSource?.data else { return }
+                self.lastPressure = event
+                self.lastPressureDate = Date()
+            }
         }
+        source.resume()
+        pressureSource = source
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
-        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
-        thermalObserver = nil
+        pressureSource?.cancel()
+        pressureSource = nil
         previousTicks = []
     }
 
@@ -68,7 +84,8 @@ final class SystemProvider: SensorProvider {
 
         // Teplota: jediné, co iOS veřejně dává, je čtyřstupňová škála.
         m.append(.available("thermal", "Stupeň zahřívání", thermalText(info.thermalState),
-                            source: "ProcessInfo.thermalState"))
+                            source: "ProcessInfo.thermalState",
+                            info: "Jen čtyři stupně: normální, zvýšený, vážný, kritický. Nejsou to °C. Při vážném a kritickém iOS sám škrtí výkon a jas."))
 
         // CPU
         m.append(.available("cores", "Jádra CPU", "\(info.activeProcessorCount) aktivních z \(info.processorCount)",
@@ -85,7 +102,8 @@ final class SystemProvider: SensorProvider {
                               note: "Rozdíl tiků host_processor_info za poslední sekundu"))
             m.append(.derived("percore", "Zatížení po jádrech",
                               usage.perCore.map { Fmt.num($0, 0) }.joined(separator: " · ") + " %",
-                              note: "Stejný zdroj po jednotlivých jádrech, pořadí dle jádra"))
+                              note: "Stejný zdroj po jednotlivých jádrech v pořadí, jak je vrací systém",
+                              info: "Které z jader jsou výkonná a které úsporná, iOS u jednotlivých čísel neříká."))
         } else if let err = cpuReadError {
             m.append(.unavailable("cpu", "Zatížení CPU (celý systém)",
                                   "host_processor_info vrátilo chybu \(err); tato verze iOS údaj neposkytuje."))
@@ -95,14 +113,16 @@ final class SystemProvider: SensorProvider {
         }
 
         if let appCPU = sampleAppCPU() {
-            m.append(.available("appcpu", "Zatížení CPU (tato aplikace)", Fmt.percent(appCPU, 1),
-                                source: "thread_info(THREAD_BASIC_INFO)"))
+            m.append(.derived("appcpu", "Zatížení CPU (tato aplikace)", Fmt.percent(appCPU, 1),
+                              note: "Součet přes vlákna Lactusu (thread_info); 100 % = jedno jádro",
+                              info: "Na rozdíl od zatížení celého systému (0–100 % všech jader) může tohle číslo přesáhnout 100 %, když aplikace naplno vytíží víc jader. Lactus sám sebe měří, takže číslo zahrnuje i práci na měření."))
         }
 
         // Paměť
         let physical = info.physicalMemory
         m.append(.available("ram", "Fyzická paměť", Fmt.bytes(Int64(physical), memory: true),
-                            source: "ProcessInfo.physicalMemory"))
+                            source: "ProcessInfo.physicalMemory",
+                            info: "Celá RAM zařízení. Jedna aplikace z ní dostane jen část; kolik, ukazuje řádek Ještě smí alokovat."))
         if let vm = sampleVM() {
             let used = vm.active + vm.wired + vm.compressed
             memoryHistory.append(Sample(date: now, value: Double(used) / Double(physical) * 100))
@@ -122,18 +142,31 @@ final class SystemProvider: SensorProvider {
         }
         if let footprint = appFootprint() {
             m.append(.available("appmem", "Paměť této aplikace", Fmt.bytes(Int64(footprint), memory: true),
-                                source: "task_info phys_footprint"))
+                                source: "task_info phys_footprint",
+                                info: "Stejné číslo, podle kterého iOS rozhoduje, jestli aplikaci kvůli paměti ukončí."))
         }
+        let headroom = os_proc_available_memory()
+        if headroom > 0 {
+            m.append(.available("headroom", "Ještě smí alokovat", Fmt.bytes(Int64(headroom), memory: true),
+                                source: "os_proc_available_memory()",
+                                info: "Kolik paměti může Lactus ještě zabrat, než ho iOS ukončí. Limit se mění podle zařízení a podle toho, co dalšího běží."))
+        }
+        m.append(.available("mempressure", "Tlak paměti v systému", pressureText(),
+                            source: "DispatchSource.makeMemoryPressureSource",
+                            info: "iOS hlásí jen změny mezi třemi stupni: normální, varování, kritický. Číslo neexistuje. Dokud nepřijde žádná změna, Lactus nemůže vědět víc než to, že od spuštění varování nebylo."))
 
         // Čas
         m.append(.available("uptime", "Doba běhu (bdělý stav)", Fmt.duration(info.systemUptime),
-                            source: "ProcessInfo.systemUptime"))
+                            source: "ProcessInfo.systemUptime",
+                            info: "Čas od posledního startu bez spánku. iPhone spí častěji, než by se zdálo, proto bývá výrazně kratší než doba od startu včetně spánku."))
         if let boot = Sysctl.bootTime() {
             m.append(.available("boot", "Poslední start", Fmt.date(boot), source: "sysctl kern.boottime"))
             m.append(.derived("wall", "Doba od startu (včetně spánku)", Fmt.duration(now.timeIntervalSince(boot)),
                               note: "Nyní − kern.boottime"))
         }
-        m.append(.available("os", "Systém", "iOS \(info.operatingSystemVersionString)", source: "ProcessInfo"))
+        let v = info.operatingSystemVersion
+        m.append(.available("os", "Systém", "iOS \(v.majorVersion).\(v.minorVersion)" + (v.patchVersion > 0 ? ".\(v.patchVersion)" : ""),
+                            source: "ProcessInfo.operatingSystemVersion"))
         if let build = Sysctl.string("kern.osversion") {
             m.append(.available("build", "Sestavení systému", build, source: "sysctl kern.osversion"))
         }
@@ -155,8 +188,8 @@ final class SystemProvider: SensorProvider {
             .unavailable("gpu", "Vytížení GPU",
                          "Bez veřejného API; Metal counters měří jen práci vlastní aplikace."),
             .unavailable("ane", "Vytížení Neural Engine", "Bez veřejného API."),
-            .unavailable("pressure", "Tlak paměti v číslech",
-                         "iOS swap nepoužívá; „tlak“ dostane aplikace jen jako varování didReceiveMemoryWarning."),
+            .unavailable("mempct", "Tlak paměti v procentech",
+                         "iOS ho dává jen jako tři stupně (viz výše), ne jako číslo."),
         ]
 
         metrics = m
@@ -168,6 +201,19 @@ final class SystemProvider: SensorProvider {
 
     private func trim(_ samples: inout [Sample]) {
         if samples.count > 120 { samples.removeFirst(samples.count - 120) }
+    }
+
+    private func pressureText() -> String {
+        guard let event = lastPressure, let date = lastPressureDate else { return "bez varování od spuštění" }
+        let level: String
+        if event.contains(.critical) {
+            level = "kritický"
+        } else if event.contains(.warning) {
+            level = "varování"
+        } else {
+            level = "normální"
+        }
+        return "\(level) (od \(date.formatted(date: .omitted, time: .shortened)))"
     }
 
     private func thermalText(_ state: ProcessInfo.ThermalState) -> String {
@@ -186,7 +232,7 @@ final class SystemProvider: SensorProvider {
         var cpuInfo: processor_info_array_t?
         var infoCount: mach_msg_type_number_t = 0
         var cpuCount: natural_t = 0
-        let kr = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount)
+        let kr = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &cpuCount, &cpuInfo, &infoCount)
         guard kr == KERN_SUCCESS, let cpuInfo else {
             cpuReadError = kr
             return nil
@@ -234,6 +280,10 @@ final class SystemProvider: SensorProvider {
             return nil
         }
         defer {
+            // Každé vlákno v seznamu je send right; bez uvolnění by počet referencí rostl každou sekundu.
+            for i in 0..<Int(threadCount) {
+                mach_port_deallocate(mach_task_self_, threadList[i])
+            }
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: threadList),
                           vm_size_t(Int(threadCount) * MemoryLayout<thread_t>.size))
         }
@@ -257,7 +307,7 @@ final class SystemProvider: SensorProvider {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(host, HOST_VM_INFO64, $0, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return nil }

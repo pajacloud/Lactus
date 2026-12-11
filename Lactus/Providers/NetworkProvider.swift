@@ -5,7 +5,7 @@ import Network
 import NetworkExtension
 import Observation
 
-/// Síť: NWPathMonitor, CoreTelephony a getifaddrs. SSID, síla signálu a operátor jsou v šedé zóně.
+/// Síť: NWPathMonitor, CoreTelephony a getifaddrs. SSID chce entitlement, síla signálu a operátor jsou mimo dosah.
 @Observable @MainActor
 final class NetworkProvider: SensorProvider {
     let id = "network"
@@ -18,6 +18,7 @@ final class NetworkProvider: SensorProvider {
     private let telephony = CTTelephonyNetworkInfo()
     private let cellularData = CTCellularData()
     private var timer: Timer?
+    private var ratObserver: NSObjectProtocol?
     private var wifiNetwork: NEHotspotNetwork?
     private var wifiChecked = false
 
@@ -26,26 +27,33 @@ final class NetworkProvider: SensorProvider {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in
                 self?.path = path
+                self?.wifiChecked = false // jiná síť: zkusit Wi‑Fi údaje znovu
                 self?.refresh()
             }
         }
         monitor.start(queue: DispatchQueue(label: "cloud.paja.lactus.network"))
         self.monitor = monitor
 
-        telephony.serviceSubscriberCellularProvidersDidUpdateNotifier = { [weak self] _ in
+        // Přepnutí 5G ↔ LTE hlásí tahle notifikace hned, ne až příští tik časovače.
+        ratObserver = NotificationCenter.default.addObserver(
+            forName: .CTServiceRadioAccessTechnologyDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
 
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
         refresh()
     }
 
     func stop() {
         monitor?.cancel()
         monitor = nil
-        telephony.serviceSubscriberCellularProvidersDidUpdateNotifier = nil
+        if let ratObserver { NotificationCenter.default.removeObserver(ratObserver) }
+        ratObserver = nil
         timer?.invalidate()
         timer = nil
     }
@@ -65,9 +73,11 @@ final class NetworkProvider: SensorProvider {
                                 path.availableInterfaces.map { "\($0.name) · \(typeText($0.type))" }.joined(separator: "\n"),
                                 source: "NWPath.availableInterfaces"))
             m.append(.available("expensive", "Drahé připojení (data / hotspot)", path.isExpensive ? "Ano" : "Ne",
-                                source: "NWPath.isExpensive"))
+                                source: "NWPath.isExpensive",
+                                info: "iOS takhle označí mobilní data a Wi‑Fi z hotspotu jiného telefonu. Kolik dat zbývá v tarifu, aplikace nezjistí."))
             m.append(.available("constrained", "Režim nízkých dat", path.isConstrained ? "Ano" : "Ne",
-                                source: "NWPath.isConstrained"))
+                                source: "NWPath.isConstrained",
+                                info: "Zapíná se v Nastavení u konkrétní Wi‑Fi nebo u mobilních dat. Aplikace by pak měly šetřit."))
             var stack: [String] = []
             if path.supportsIPv4 { stack.append("IPv4") }
             if path.supportsIPv6 { stack.append("IPv6") }
@@ -90,7 +100,8 @@ final class NetworkProvider: SensorProvider {
         if !addresses.isEmpty {
             m.append(.available("ip", "Lokální IP adresy",
                                 addresses.map { "\($0.interface): \($0.address)" }.joined(separator: "\n"),
-                                source: "getifaddrs"))
+                                source: "getifaddrs",
+                                info: "Adresy přidělené přímo telefonu (en0 = Wi‑Fi, pdp_ip = mobilní data, utun a ipsec = VPN). Veřejnou IP by Lactus musel zjistit dotazem na internet, a to nedělá. Lokální adresy IPv6 (fe80::) skrývá."))
         }
 
         // Mobilní síť
@@ -104,12 +115,13 @@ final class NetworkProvider: SensorProvider {
             m.append(.unsupported("rat", "Mobilní technologie", "Žádná aktivní mobilní služba (bez SIM nebo simulátor)."))
         }
         m.append(.available("celldata", "Mobilní data pro tuto aplikaci", cellularStateText(cellularData.restrictedState),
-                            source: "CTCellularData.restrictedState"))
+                            source: "CTCellularData.restrictedState",
+                            info: "Jestli má Lactus v Nastavení povolená mobilní data. Hned po spuštění může iOS hlásit „Neznámo“, než stav zjistí."))
 
         let providers = telephony.serviceSubscriberCellularProviders ?? [:]
         let carrierNames = providers.values.compactMap { $0.carrierName }.filter { $0 != "--" && !$0.isEmpty }
         if carrierNames.isEmpty {
-            m.append(.unavailable("carrier", "Operátor", "CTCarrier od iOS 16 vrací jen „--“; název operátora už aplikace nedostanou."))
+            m.append(.unavailable("carrier", "Operátor", "CTCarrier od iOS 16.4 vrací jen „--“; název operátora už aplikace nedostanou."))
         } else {
             m.append(.available("carrier", "Operátor", carrierNames.joined(separator: ", "), source: "CTCarrier.carrierName"))
         }
@@ -125,16 +137,21 @@ final class NetworkProvider: SensorProvider {
             }
         }
         if let wifi = wifiNetwork {
-            m.append(.available("ssid", "Wi‑Fi SSID", wifi.ssid, source: "NEHotspotNetwork.fetchCurrent"))
-            m.append(.available("bssid", "Wi‑Fi BSSID", wifi.bssid, source: "NEHotspotNetwork"))
-            m.append(.available("rssi", "Síla signálu Wi‑Fi (relativní)", Fmt.percent(wifi.signalStrength * 100, 0),
-                                source: "NEHotspotNetwork.signalStrength (0–1, ne dBm)"))
-            m.append(.available("secure", "Zabezpečení Wi‑Fi", securityText(wifi.securityType), source: "NEHotspotNetwork.securityType"))
+            m.append(.available("ssid", "Wi‑Fi SSID", wifi.ssid, source: "NEHotspotNetwork.fetchCurrent",
+                                access: .entitlement("Access Wi‑Fi Information")))
+            m.append(.available("bssid", "Wi‑Fi BSSID", wifi.bssid, source: "NEHotspotNetwork",
+                                access: .entitlement("Access Wi‑Fi Information")))
+            m.append(.available("secure", "Zabezpečení Wi‑Fi", securityText(wifi.securityType), source: "NEHotspotNetwork.securityType",
+                                access: .entitlement("Access Wi‑Fi Information")))
         } else {
-            m.append(.unavailable("ssid", "Wi‑Fi SSID / BSSID",
-                                  "Vyžaduje entitlement „Access Wi‑Fi Information“ a oprávnění k poloze. Bez něj NEHotspotNetwork vrací nil."))
-            m.append(.unavailable("rssi", "Síla signálu Wi‑Fi", "Bez entitlementu nic; i s ním jen relativní 0–1, ne dBm."))
+            m.append(.needsEntitlement("ssid", "Wi‑Fi SSID, BSSID a zabezpečení",
+                                       "NEHotspotNetwork.fetchCurrent je vrátí jen aplikaci s entitlementem Access Wi‑Fi Information, která má navíc souhlas s polohou. Lactus entitlement nemá, proto dostane nil.",
+                                       entitlement: "Access Wi‑Fi Information",
+                                       info: "Souhlas s polohou je tu proto, že název Wi‑Fi prozradí, kde jste. Jiná cesta k SSID (CNCopyCurrentNetworkInfo) je zastaralá a podléhá stejným pravidlům."))
         }
+        m.append(.needsEntitlement("rssi", "Síla signálu Wi‑Fi",
+                                   "fetchCurrent sílu signálu nevyplňuje, vždy vrací 0. Skutečnou hodnotu dostane jen aplikace typu hotspot helper se zvláštním entitlementem, a i ta jen relativně 0 až 1, ne v dBm.",
+                                   entitlement: "Hotspot Helper"))
 
         m += [
             .unavailable("cellsignal", "Síla mobilního signálu (dBm, čárky)", "Bez veřejného API."),

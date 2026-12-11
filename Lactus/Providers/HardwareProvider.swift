@@ -1,8 +1,11 @@
 import AVFoundation
+import CoreHaptics
 import CoreMedia
+import CoreML
 import Foundation
 import LocalAuthentication
 import Metal
+import NearbyInteraction
 import Observation
 import UIKit
 
@@ -42,9 +45,9 @@ final class HardwareProvider: SensorProvider {
             m.append(.available("target", "Kód SoC/cíl", target, source: "sysctl hw.target"))
         }
         m.append(.available("sysname", "Systém", "\(device.systemName) \(device.systemVersion)", source: "UIDevice.systemVersion"))
-        m.append(.available("devname", "Název zařízení", device.name, source: "UIDevice.name"))
         if let vendorID = device.identifierForVendor {
-            m.append(.available("idfv", "Identifikátor pro vývojáře (IDFV)", vendorID.uuidString, source: "UIDevice.identifierForVendor"))
+            m.append(.available("idfv", "Identifikátor pro vývojáře (IDFV)", vendorID.uuidString, source: "UIDevice.identifierForVendor",
+                                info: "Stejný pro všechny aplikace jednoho vývojáře na tomto telefonu, jiný pro každého vývojáře. Když smažete všechny jeho aplikace, při další instalaci vznikne nový. Lactus ho nikam neposílá."))
         }
         m.append(.available("idiom", "Typ zařízení", idiomText(device.userInterfaceIdiom), source: "UIDevice.userInterfaceIdiom"))
         m.append(.available("mac", "Běží na Macu", ProcessInfo.processInfo.isiOSAppOnMac ? "Ano" : "Ne", source: "ProcessInfo.isiOSAppOnMac"))
@@ -62,9 +65,17 @@ final class HardwareProvider: SensorProvider {
         }
 
         // GPU přes Metal
+        var chipFromGPU: String?
         if let gpu = MTLCreateSystemDefaultDevice() {
             m.append(.available("gpu", "GPU", gpu.name, source: "MTLDevice.name"))
-            m.append(.available("gpufamily", "Nejvyšší rodina Metal", highestFamily(gpu), source: "MTLDevice.supportsFamily"))
+            if gpu.name.hasSuffix(" GPU") {
+                let chip = String(gpu.name.dropLast(4))
+                chipFromGPU = chip
+                m.append(.derived("soc", "Čip", chip, note: "Název GPU (MTLDevice.name) bez slova „GPU“",
+                                  info: "iOS název čipu přímo nedává, ale Metal pojmenuje GPU podle něj, třeba „Apple A19 Pro GPU“. Lactus jen odebere poslední slovo."))
+            }
+            m.append(.available("gpufamily", "Nejvyšší rodina Metal", highestFamily(gpu), source: "MTLDevice.supportsFamily",
+                                info: "Rodina určuje, které funkce Metal GPU umí. A17 Pro a A18 jsou Apple 9, A19 a A19 Pro Apple 10."))
             m.append(.available("unified", "Sdílená paměť CPU/GPU", gpu.hasUnifiedMemory ? "Ano" : "Ne", source: "MTLDevice.hasUnifiedMemory"))
             m.append(.available("rt", "Hardwarový ray tracing", gpu.supportsRaytracing ? "Ano" : "Ne", source: "MTLDevice.supportsRaytracing"))
             m.append(.available("maxbuf", "Max. velikost bufferu", Fmt.bytes(Int64(gpu.maxBufferLength), memory: true), source: "MTLDevice.maxBufferLength"))
@@ -74,12 +85,37 @@ final class HardwareProvider: SensorProvider {
             m.append(.unsupported("gpu", "GPU", "MTLCreateSystemDefaultDevice vrátilo nil."))
         }
 
+        // Neural Engine přes Core ML (iOS 17+)
+        let aneCores = MLComputeDevice.allComputeDevices.compactMap { device -> Int? in
+            if case .neuralEngine(let ane) = device { return ane.totalCoreCount }
+            return nil
+        }.first
+        if let aneCores {
+            m.append(.available("anecores", "Jádra Neural Engine", "\(aneCores)",
+                                source: "MLNeuralEngineComputeDevice.totalCoreCount",
+                                info: "Počet jader dává Core ML od iOS 17 bez oprávnění. Jak moc je Neural Engine zrovna vytížený, iOS neřekne."))
+        }
+
+        // Haptika a UWB
+        let haptics = CHHapticEngine.capabilitiesForHardware()
+        m.append(.available("haptics", "Haptika (Taptic Engine)",
+                            haptics.supportsHaptics ? (haptics.supportsAudio ? "Ano, i se zvukem" : "Ano") : "Ne",
+                            source: "CHHapticEngine.capabilitiesForHardware()"))
+        let uwb = NISession.deviceCapabilities
+        var uwbParts: [String] = []
+        if uwb.supportsPreciseDistanceMeasurement { uwbParts.append("přesná vzdálenost") }
+        if uwb.supportsDirectionMeasurement { uwbParts.append("směr") }
+        m.append(.available("uwb", "Ultra Wideband (UWB)", uwbParts.isEmpty ? "Ne" : uwbParts.joined(separator: ", "),
+                            source: "NISession.deviceCapabilities",
+                            info: "Co čip UWB umí změřit k jinému zařízení (AirTag, iPhone). Samotné měření by chtělo souhlas, zjistit schopnosti ne."))
+
         // Biometrie
         let context = LAContext()
         var laError: NSError?
         let canBiometrics = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &laError)
         m.append(.available("bio", "Biometrie", biometryText(context.biometryType) + (canBiometrics ? "" : " (nenastaveno nebo nedostupné)"),
-                            source: "LAContext.biometryType"))
+                            source: "LAContext.biometryType",
+                            info: "Jen typ a jestli je nastavená. Obličej ani otisk aplikace nikdy nevidí, dostala by jen odpověď ano nebo ne."))
         let hasPasscode = LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
         m.append(.available("passcode", "Kód zámku nastaven", hasPasscode ? "Ano" : "Ne", source: "LAContext.canEvaluatePolicy"))
 
@@ -87,13 +123,16 @@ final class HardwareProvider: SensorProvider {
         m += cameraMetrics()
 
         m += [
-            .unavailable("serial", "Sériové číslo, IMEI, UDID, MAC adresa", "Zablokováno kvůli soukromí (od iOS 7, resp. iOS 11)."),
-            .unavailable("ownername", "Vlastní název zařízení", "UIDevice.name od iOS 16 vrací jen „iPhone“, pokud aplikace nemá zvláštní entitlement."),
+            .unavailable("serial", "Sériové číslo, IMEI, UDID, MAC adresa", "Zablokováno kvůli soukromí."),
+            .needsEntitlement("ownername", "Vlastní název zařízení",
+                              "Od iOS 16 vrací UIDevice.name bez entitlementu jen obecné „\(device.name)“, ne název, který jste telefonu dali.",
+                              entitlement: "User-Assigned Device Name"),
             .unavailable("baseband", "Firmware modemu (baseband)", "Bez veřejného API."),
-            .unavailable("ane", "Neural Engine: jádra, využití", "Bez veřejného API; existence se pozná jen přes Core ML compute units."),
-            .unavailable("soc", "Marketingový název čipu (A19 Pro…)", "Systém ho nedává; Metal vrací jen název GPU."),
             .unavailable("color", "Barva a kapacita varianty", "Bez API; úložiště viz sekce Úložiště."),
         ]
+        if chipFromGPU == nil {
+            m.append(.unavailable("soc", "Název čipu", "Systém ho přímo nedává a název GPU tady čip neobsahuje."))
+        }
 
         metrics = m
     }
@@ -110,25 +149,29 @@ final class HardwareProvider: SensorProvider {
             return [.unsupported("cams", "Kamery", "DiscoverySession nevrátila žádné zařízení (simulátor).")]
         }
         return session.devices.enumerated().map { index, cam in
-            let dims = cam.formats
-                .map { CMVideoFormatDescriptionGetDimensions($0.formatDescription) }
+            // Rozměry formátů jsou video a náhled (u 48MP snímačů nejvýš 12 MP). Plné foto rozlišení
+            // je v supportedMaxPhotoDimensions.
+            let photo = cam.formats
+                .flatMap(\.supportedMaxPhotoDimensions)
                 .max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }
             let maxFPS = cam.formats
                 .flatMap { $0.videoSupportedFrameRateRanges.map(\.maxFrameRate) }
                 .max() ?? 0
             let maxISO = cam.formats.map(\.maxISO).max() ?? 0
+            let maxZoom = cam.formats.map(\.videoMaxZoomFactor).max() ?? cam.maxAvailableVideoZoomFactor
             var parts: [String] = []
-            if let dims {
-                let mp = Double(dims.width) * Double(dims.height) / 1_000_000
-                parts.append("\(dims.width)×\(dims.height) (\(Fmt.num(mp, 0)) MP)")
+            if let photo {
+                let mp = Double(photo.width) * Double(photo.height) / 1_000_000
+                parts.append("foto \(Fmt.num(mp, 0)) MP")
             }
-            parts.append("zoom až \(Fmt.num(cam.maxAvailableVideoZoomFactor, 1))×")
-            parts.append("až \(Fmt.num(maxFPS, 0)) fps")
+            parts.append("video až \(Fmt.num(maxFPS, 0)) fps")
+            parts.append("zoom až \(Fmt.num(maxZoom, 0))×")
             if maxISO > 0 { parts.append("ISO do \(Fmt.num(Double(maxISO), 0))") }
             if cam.hasTorch { parts.append("blesk") }
             let position = cam.position == .front ? "přední" : "zadní"
             return .available("cam\(index)", "\(cam.localizedName) (\(position))", parts.joined(separator: " · "),
-                              source: "AVCaptureDevice.DiscoverySession")
+                              source: "AVCaptureDevice.DiscoverySession",
+                              info: "Jen výčet schopností z popisu formátů, bez přístupu k obrazu, a proto bez souhlasu s kamerou. Foto rozlišení je největší z supportedMaxPhotoDimensions; plných 48 MP dostane aplikace jen tehdy, když si o ně při focení výslovně řekne. Zoom je digitální maximum formátu, ne optický zoom objektivu. LiDAR a TrueDepth jsou v seznamu jako samostatná zařízení, i když sdílejí objektiv.")
         }
     }
 
@@ -157,10 +200,16 @@ final class HardwareProvider: SensorProvider {
     }
 
     private func highestFamily(_ gpu: MTLDevice) -> String {
-        let families: [(MTLGPUFamily, String)] = [
+        var families: [(MTLGPUFamily, String)] = [
             (.apple9, "Apple 9"), (.apple8, "Apple 8"), (.apple7, "Apple 7"),
             (.apple6, "Apple 6"), (.apple5, "Apple 5"), (.apple4, "Apple 4"),
         ]
+        #if compiler(>=6.2)
+        // Apple 10 (A19, A19 Pro) zná až SDK iOS 26, tedy Xcode 26.
+        if #available(iOS 26.0, *) {
+            families.insert((.apple10, "Apple 10"), at: 0)
+        }
+        #endif
         return families.first { gpu.supportsFamily($0.0) }?.1 ?? "Neznámá"
     }
 
