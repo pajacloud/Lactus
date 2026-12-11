@@ -6,16 +6,25 @@ public struct LactusView: View {
     @State private var monitor = Monitor()
     @Environment(\.scenePhase) private var scenePhase
     private let onClose: (() -> Void)?
+    private let leading: AnyView?
 
     /// `onClose`: když je Lactus vnořený v jiné aplikaci, ukáže se vlevo nahoře křížek.
     public init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
+        self.leading = nil
+    }
+
+    /// Vlastní prvek vlevo nahoře na každé obrazovce Lactusu, třeba přepínač modulů hostitelské aplikace.
+    public init<Leading: View>(@ViewBuilder leading: () -> Leading) {
+        self.onClose = nil
+        self.leading = AnyView(leading())
     }
 
     public var body: some View {
         ContentView()
             .environment(monitor)
             .environment(\.lactusClose, onClose.map(LactusClose.init))
+            .environment(\.lactusLeading, leading)
             .onAppear { monitor.start() }
             .onDisappear { monitor.stop() }
             .onChange(of: scenePhase) { _, phase in
@@ -36,20 +45,32 @@ private struct LactusCloseKey: EnvironmentKey {
     static let defaultValue: LactusClose? = nil
 }
 
+private struct LactusLeadingKey: EnvironmentKey {
+    static let defaultValue: AnyView? = nil
+}
+
 extension EnvironmentValues {
     var lactusClose: LactusClose? {
         get { self[LactusCloseKey.self] }
         set { self[LactusCloseKey.self] = newValue }
     }
+
+    var lactusLeading: AnyView? {
+        get { self[LactusLeadingKey.self] }
+        set { self[LactusLeadingKey.self] = newValue }
+    }
 }
 
-/// Křížek do navigační lišty. Ve samostatné aplikaci se neukáže.
+/// Prvek hostitelské aplikace, nebo křížek, vlevo v navigační liště. Ve samostatné aplikaci se neukáže nic.
 struct LactusCloseToolbar: ToolbarContent {
     @Environment(\.lactusClose) private var close
+    @Environment(\.lactusLeading) private var leading
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            if let close {
+            if let leading {
+                leading
+            } else if let close {
                 Button(action: close.action) {
                     Image(systemName: "xmark")
                 }
