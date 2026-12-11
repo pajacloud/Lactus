@@ -4,7 +4,7 @@ import SwiftUI
 struct LactusApp: App {
     var body: some Scene {
         WindowGroup {
-            LactusView()
+            NahledRoot()
         }
     }
 }

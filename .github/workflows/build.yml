@@ -93,13 +93,10 @@ jobs:
             sleep 8
             xcrun simctl io "$UDID" screenshot "shots/$name.png"
           }
-          shot 01-senzory
-          shot 02-legenda -LactusLegend YES
-          shot 03-info-poloha -LactusInfo location/lat
-          shot 04-info-cpu-aplikace -LactusInfo system/appcpu
-          shot 05-info-mimo-dosah -LactusInfo network/ssid
-          shot 06-mimo-dosah -LactusTab 1
-          shot 07-o-aplikaci -LactusTab 2
+          shot 01-launcher -modul ""
+          shot 02-launcher-tmavy -modul "" -AppleInterfaceStyle Dark
+          shot 03-lactus-otevreny -modul lactus
+          shot 04-dispecink-otevreny -modul dispecink
           ls -la shots
 
       - uses: actions/upload-artifact@v4
