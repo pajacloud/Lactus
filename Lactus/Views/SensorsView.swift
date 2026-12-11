@@ -19,6 +19,7 @@ struct SensorsView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Lactus")
             .toolbar {
+                LactusCloseToolbar()
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         monitor.toggle()

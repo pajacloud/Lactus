@@ -57,6 +57,7 @@ struct AboutView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("O aplikaci")
+            .toolbar { LactusCloseToolbar() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { refresh += 1 }
             }

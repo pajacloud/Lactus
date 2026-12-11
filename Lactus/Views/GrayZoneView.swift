@@ -55,6 +55,7 @@ struct GrayZoneView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Mimo dosah")
+            .toolbar { LactusCloseToolbar() }
             .sheet(item: $selection) { ref in
                 MetricInfoSheet(ref: ref)
                     .environment(monitor)
