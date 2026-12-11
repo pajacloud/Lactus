@@ -72,15 +72,15 @@ enum AccessKind: CaseIterable, Identifiable {
         }
     }
 
-    /// Jedna věta do legendy.
+    /// Jedna věta do legendy. Doplňuje název, neopakuje ho.
     var legend: String {
         switch self {
         case .open: return "Čte každá aplikace bez ptaní."
-        case .consent: return "Až po vašem souhlasu s polohou nebo s pohybem a fitness."
-        case .entitlement: return "Jen s oprávněním, které přiděluje Apple. Lactus ho nemá."
-        case .declined: return "Šlo by to, ale Lactus to záměrně nedělá."
-        case .closed: return "iOS to aplikacím nedává vůbec."
-        case .hardware: return "Tento telefon to nemá."
+        case .consent: return "Poloha při používání, nebo Pohyb a fitness. Lactus o ně žádá až tlačítkem."
+        case .entitlement: return "Oprávnění přiděluje Apple na žádost. Lactus žádné nemá."
+        case .declined: return "API existuje, ale Lactus by kvůli němu musel nahrávat, číst Zdraví nebo zbytečně opotřebovat úložiště."
+        case .closed: return "Data má jen systém, nanejvýš je ukáže v Nastavení."
+        case .hardware: return "Chybí senzor, typicky v simulátoru nebo na starším modelu."
         }
     }
 

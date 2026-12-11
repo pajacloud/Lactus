@@ -46,10 +46,13 @@ struct MetricRow: View {
                     Text(metric.name)
                         .foregroundStyle(.primary)
                     if let source = metric.source {
+                        // Název API se nemá lámat uprostřed slova; radši se zmenší, celý je v listu „i“.
                         Text(source)
                             .font(.caption2)
                             .monospaced()
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
                     }
                     if case .derived(_, let note) = metric.status {
                         Text(note)
@@ -120,11 +123,10 @@ struct GrayMetricRow: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(metric.name)
-                        .foregroundStyle(.secondary)
                     if let reason = metric.reason {
                         Text(reason)
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 8)
