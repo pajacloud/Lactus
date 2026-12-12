@@ -4,6 +4,13 @@ Poctivý monitor iPhonu. Čte **všechno, co iOS veřejnými API dává**, u ka�
 
 Cíl: iPhone 17 Pro, iOS 17 a novější. Stavět s Xcode 26 (kvůli rodině Metal Apple 10 a vzhledu iOS 26); s Xcode 16 se přeloží taky, jen bez Apple 10.
 
+## Přehled a Expert
+
+- **Přehled** (první záložka) je jako správce úloh: Procesor, Paměť, Úložiště, Síť a Baterie, každý s malým grafem v mřížce. Ťuknutí otevře velký graf za posledních 60 s, hlavní čísla, u procesoru grafy jednotlivých jader a u paměti její složení.
+- **Expert** je úplný seznam všech hodnot se zdrojem, barvou přístupu a listem „i“.
+
+Přehled nic nového nevymýšlí: bere stejná data jako Expert. Přenos dat po síti je součet čítačů rozhraní z `getifaddrs` (Wi‑Fi a mobilní data, všechny aplikace dohromady).
+
 ## Princip
 
 1. **Jen veřejná API.** Žádný IOKit, žádné privátní frameworky. Všechno by prošlo App Storem.

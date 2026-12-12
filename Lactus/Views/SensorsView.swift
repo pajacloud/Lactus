@@ -17,17 +17,10 @@ struct SensorsView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("Lactus")
+            .navigationTitle("Expert")
             .toolbar {
                 LactusCloseToolbar()
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        monitor.toggle()
-                    } label: {
-                        Image(systemName: monitor.isRunning ? "pause.fill" : "play.fill")
-                    }
-                    .accessibilityLabel(monitor.isRunning ? "Pozastavit měření" : "Spustit měření")
-                }
+                ToolbarItem(placement: .topBarTrailing) { PauseButton() }
             }
             .sheet(item: $selection) { ref in
                 MetricInfoSheet(ref: ref)

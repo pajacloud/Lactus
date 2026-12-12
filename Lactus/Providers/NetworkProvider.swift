@@ -12,6 +12,15 @@ final class NetworkProvider: SensorProvider {
     let title = "Síť"
     let systemImage = "antenna.radiowaves.left.and.right"
     private(set) var metrics: [Metric] = []
+    private(set) var series: [MetricSeries] = []
+
+    /// Přenos dat všech aplikací dohromady v bajtech za sekundu (čítače rozhraní z getifaddrs).
+    private(set) var rxRate: Double?
+    private(set) var txRate: Double?
+    private(set) var rxHistory: [Sample] = []
+    private(set) var txHistory: [Sample] = []
+    private var counters: [String: (rx: UInt32, tx: UInt32)] = [:]
+    private var countersDate: Date?
 
     private var monitor: NWPathMonitor?
     private var path: Network.NWPath?
@@ -41,7 +50,8 @@ final class NetworkProvider: SensorProvider {
             Task { @MainActor [weak self] in self?.refresh() }
         }
 
-        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+        // 1 s kvůli přenosu dat; ostatní údaje jsou levné na přečtení.
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refresh() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -56,10 +66,24 @@ final class NetworkProvider: SensorProvider {
         ratObserver = nil
         timer?.invalidate()
         timer = nil
+        counters = [:]
+        countersDate = nil
+        rxRate = nil
+        txRate = nil
     }
 
     private func refresh() {
+        sampleThroughput()
         var m: [Metric] = []
+
+        let rateNote = "Rozdíl čítačů bajtů rozhraní (getifaddrs, if_data) za poslední sekundu"
+        let rateInfo = "Součet Wi‑Fi (en*) a mobilních dat (pdp_ip*) za všechny aplikace dohromady. Kolik z toho patří které aplikaci, iOS neřekne. Čítače jsou 32bitové a po 4 GB přetečou; Lactus to dopočítá."
+        if let rxRate, let txRate {
+            m.append(.derived("rx", "Příjem", Fmt.rate(rxRate), note: rateNote, info: rateInfo))
+            m.append(.derived("tx", "Odesílání", Fmt.rate(txRate), note: rateNote, info: rateInfo))
+        } else {
+            m.append(.derived("rx", "Příjem a odesílání", "měří se…", note: "Potřebuje dva vzorky čítačů v odstupu 1 s"))
+        }
 
         if let path {
             m.append(.available("status", "Stav připojení", statusText(path.status), source: "NWPath.status"))
@@ -162,9 +186,53 @@ final class NetworkProvider: SensorProvider {
         ]
 
         metrics = m
+        series = [
+            MetricSeries(id: "rx", name: "Příjem", unit: "B/s", samples: rxHistory),
+            MetricSeries(id: "tx", name: "Odesílání", unit: "B/s", samples: txHistory),
+        ].filter { $0.samples.count >= 2 }
     }
 
     // MARK: - Pomocné
+
+    /// Čte čítače bajtů rozhraní. Vzorek bere jen po aspoň 0,8 s, aby rychlost nebyla zašuměná
+    /// mimořádnými obnoveními (změna sítě, přepnutí 5G ↔ LTE).
+    private func sampleThroughput() {
+        let now = Date()
+        if let countersDate, now.timeIntervalSince(countersDate) < 0.8 { return }
+
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
+        defer { freeifaddrs(ifaddr) }
+
+        var current: [String: (rx: UInt32, tx: UInt32)] = [:]
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let addr = ptr.pointee.ifa_addr, Int32(addr.pointee.sa_family) == AF_LINK,
+                  let data = ptr.pointee.ifa_data else { continue }
+            let name = String(cString: ptr.pointee.ifa_name)
+            guard name.hasPrefix("en") || name.hasPrefix("pdp_ip") else { continue }
+            let stats = data.assumingMemoryBound(to: if_data.self).pointee
+            current[name] = (stats.ifi_ibytes, stats.ifi_obytes)
+        }
+
+        if let countersDate {
+            let dt = now.timeIntervalSince(countersDate)
+            var rx: UInt64 = 0
+            var tx: UInt64 = 0
+            for (name, value) in current {
+                guard let old = counters[name] else { continue }
+                rx += UInt64(value.rx &- old.rx) // &- dopočítá přetečení 32bitového čítače
+                tx += UInt64(value.tx &- old.tx)
+            }
+            rxRate = Double(rx) / dt
+            txRate = Double(tx) / dt
+            rxHistory.append(Sample(date: now, value: Double(rx) / dt))
+            txHistory.append(Sample(date: now, value: Double(tx) / dt))
+            if rxHistory.count > 120 { rxHistory.removeFirst(rxHistory.count - 120) }
+            if txHistory.count > 120 { txHistory.removeFirst(txHistory.count - 120) }
+        }
+        counters = current
+        countersDate = now
+    }
 
     private struct Address {
         let interface: String

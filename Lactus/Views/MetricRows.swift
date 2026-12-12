@@ -172,7 +172,7 @@ struct SparklineRow: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let last = series.samples.last {
-                    Text(Fmt.num(last.value, 1) + " " + series.unit)
+                    Text(series.unit == "B/s" ? Fmt.rate(last.value) : Fmt.num(last.value, 1) + " " + series.unit)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)

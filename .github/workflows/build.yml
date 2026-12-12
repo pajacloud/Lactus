@@ -90,16 +90,21 @@ jobs:
             name=$1; shift
             xcrun simctl terminate "$UDID" "$BID" || true
             xcrun simctl launch "$UDID" "$BID" -AppleLanguages "(cs)" -AppleLocale cs_CZ "$@"
-            sleep 8
+            sleep 12
             xcrun simctl io "$UDID" screenshot "shots/$name.png"
           }
-          shot 01-senzory
-          shot 02-legenda -LactusLegend YES
-          shot 03-info-poloha -LactusInfo location/lat
-          shot 04-info-cpu-aplikace -LactusInfo system/appcpu
-          shot 05-info-mimo-dosah -LactusInfo network/ssid
-          shot 06-mimo-dosah -LactusTab 1
-          shot 07-o-aplikaci -LactusTab 2
+          shot 01-prehled
+          shot 02-prehled-cpu -LactusDetail cpu
+          shot 03-prehled-pamet -LactusDetail memory
+          shot 04-prehled-sit -LactusDetail network
+          shot 05-expert -LactusTab 1
+          shot 06-info-cpu-aplikace -LactusTab 1 -LactusInfo system/appcpu
+          shot 07-mimo-dosah -LactusTab 2
+          # tmavý režim přehledu
+          xcrun simctl ui "$UDID" appearance dark || true
+          shot 08-prehled-tmavy
+          shot 09-prehled-cpu-tmavy -LactusDetail cpu
+          xcrun simctl ui "$UDID" appearance light || true
           ls -la shots
 
       - uses: actions/upload-artifact@v4

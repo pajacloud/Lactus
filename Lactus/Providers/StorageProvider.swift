@@ -11,6 +11,9 @@ final class StorageProvider: SensorProvider {
     private(set) var metrics: [Metric] = []
 
     private var timer: Timer?
+    /// Pro přehled: obsazeno a celkem v bajtech (stejný výpočet jako řádek Obsazeno).
+    private(set) var usedBytes: Int64?
+    private(set) var totalBytes: Int64?
 
     func start() {
         refresh()
@@ -50,6 +53,8 @@ final class StorageProvider: SensorProvider {
                                         source: "volumeAvailableCapacityForImportantUsage",
                                         info: "Kolik místa by iOS uvolnil pro něco, co uživatel výslovně chce (fotka, stažení na ťuknutí). Počítá i s mezipamětí, kterou systém umí smazat."))
                     let used = max(0, Int64(total) - important)
+                    usedBytes = used
+                    totalBytes = Int64(total)
                     m.append(.derived("used", "Obsazeno",
                                       Fmt.bytes(used) + " (" + Fmt.percent(Double(used) / Double(total) * 100, 0) + ")",
                                       note: "celkem − volné pro důležitá data; smazatelná mezipaměť se nepočítá"))

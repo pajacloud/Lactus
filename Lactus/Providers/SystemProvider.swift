@@ -24,6 +24,23 @@ final class SystemProvider: SensorProvider {
     private var cpuHistory: [Sample] = []
     private var memoryHistory: [Sample] = []
 
+    // Pro přehled: čísla, ze kterých vznikají řádky metrik, bez převodu na text.
+    private(set) var cpuNow: Double?
+    private(set) var perCoreHistory: [[Sample]] = []
+    private(set) var memory: MemorySnapshot?
+    private(set) var thermal: ProcessInfo.ThermalState = .nominal
+
+    /// Složení paměti v bajtech (host_statistics64) a celková RAM (ProcessInfo.physicalMemory).
+    struct MemorySnapshot {
+        let physical: UInt64
+        let wired: UInt64
+        let active: UInt64
+        let compressed: UInt64
+        let inactive: UInt64
+        let free: UInt64
+        var used: UInt64 { wired + active + compressed }
+    }
+
     private struct CPUTicks {
         var user: UInt32
         var system: UInt32
@@ -73,6 +90,7 @@ final class SystemProvider: SensorProvider {
         pressureSource?.cancel()
         pressureSource = nil
         previousTicks = []
+        cpuNow = nil
     }
 
     // MARK: - Sběr
@@ -81,6 +99,7 @@ final class SystemProvider: SensorProvider {
         let info = ProcessInfo.processInfo
         let now = Date()
         var m: [Metric] = []
+        thermal = info.thermalState
 
         // Teplota: jediné, co iOS veřejně dává, je čtyřstupňová škála.
         m.append(.available("thermal", "Stupeň zahřívání", thermalText(info.thermalState),
@@ -98,6 +117,14 @@ final class SystemProvider: SensorProvider {
         if let usage = sampleSystemCPU() {
             cpuHistory.append(Sample(date: now, value: usage.total))
             trim(&cpuHistory)
+            cpuNow = usage.total
+            if perCoreHistory.count != usage.perCore.count {
+                perCoreHistory = Array(repeating: [], count: usage.perCore.count)
+            }
+            for (i, value) in usage.perCore.enumerated() {
+                perCoreHistory[i].append(Sample(date: now, value: value))
+                trim(&perCoreHistory[i])
+            }
             m.append(.derived("cpu", "Zatížení CPU (celý systém)", Fmt.percent(usage.total, 0),
                               note: "Rozdíl tiků host_processor_info za poslední sekundu"))
             m.append(.derived("percore", "Zatížení po jádrech",
@@ -125,6 +152,8 @@ final class SystemProvider: SensorProvider {
                             info: "Celá RAM zařízení. Jedna aplikace z ní dostane jen část; kolik, ukazuje řádek Ještě smí alokovat."))
         if let vm = sampleVM() {
             let used = vm.active + vm.wired + vm.compressed
+            memory = MemorySnapshot(physical: physical, wired: vm.wired, active: vm.active,
+                                    compressed: vm.compressed, inactive: vm.inactive, free: vm.free)
             memoryHistory.append(Sample(date: now, value: Double(used) / Double(physical) * 100))
             trim(&memoryHistory)
             m.append(.derived("used", "Použitá paměť", Fmt.bytes(Int64(used), memory: true),

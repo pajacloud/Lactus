@@ -18,6 +18,11 @@ enum Fmt {
         ByteCountFormatter.string(fromByteCount: b, countStyle: memory ? .memory : .file)
     }
 
+    /// Přenosová rychlost v bajtech za sekundu, např. „1,2 MB/s“.
+    static func rate(_ bytesPerSecond: Double) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond.rounded()), countStyle: .file) + "/s"
+    }
+
     static func duration(_ s: TimeInterval) -> String {
         let f = DateComponentsFormatter()
         f.allowedUnits = s >= 86_400 ? [.day, .hour, .minute] : [.hour, .minute, .second]
