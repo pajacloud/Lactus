@@ -16,8 +16,8 @@ public struct LactusView: View {
         self.onModules = nil
     }
 
-    /// `onModules`: vpravo dole vedle lišty záložek přibude skleněné tlačítko ▦ (iOS 18+, role Hledat),
-    /// které vrátí do launcheru hostitelské aplikace. Na dosah palce, ne vlevo nahoře.
+    /// `onModules`: vpravo dole nad lištou záložek přibude skleněné kolečko ▦, které vrátí do launcheru
+    /// hostitelské aplikace. Na dosah palce, ne vlevo nahoře.
     public init(onModules: @escaping () -> Void) {
         self.onClose = nil
         self.leading = nil
