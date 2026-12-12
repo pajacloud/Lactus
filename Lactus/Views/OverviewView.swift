@@ -18,15 +18,24 @@ enum ResourceKind: String, CaseIterable, Hashable, Identifiable {
         }
     }
 
-    /// Každý prostředek má jednu barvu, stejně jako ve správci úloh.
+    /// Každý prostředek má jednu barvu, stejně jako ve správci úloh. V tmavém režimu světlejší odstín.
     var color: Color {
         switch self {
-        case .cpu: return Color(red: 0.07, green: 0.45, blue: 0.80)
-        case .memory: return Color(red: 0.55, green: 0.25, blue: 0.70)
-        case .storage: return Color(red: 0.30, green: 0.58, blue: 0.15)
-        case .network: return Color(red: 0.70, green: 0.40, blue: 0.10)
-        case .battery: return Color(red: 0.10, green: 0.55, blue: 0.45)
+        case .cpu: return .adaptive(light: (0.07, 0.45, 0.80), dark: (0.35, 0.65, 1.0))
+        case .memory: return .adaptive(light: (0.55, 0.25, 0.70), dark: (0.78, 0.55, 0.95))
+        case .storage: return .adaptive(light: (0.30, 0.58, 0.15), dark: (0.55, 0.82, 0.35))
+        case .network: return .adaptive(light: (0.70, 0.40, 0.10), dark: (0.95, 0.65, 0.30))
+        case .battery: return .adaptive(light: (0.10, 0.55, 0.45), dark: (0.35, 0.82, 0.70))
         }
+    }
+}
+
+private extension Color {
+    static func adaptive(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
+        Color(UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
     }
 }
 
@@ -289,17 +298,18 @@ struct ResourceGraph: View {
         let visible = line.samples.filter { $0.date >= start.addingTimeInterval(-2) }
         guard visible.count >= 2 else { return }
         let range = snapshot.scale ?? 0...max(1, visible.map(\.value).max() ?? 1)
+        let rect = rect.insetBy(dx: 0, dy: 1.5) // aby čára na 100 % nesplynula s rámečkem
         func point(_ s: Sample) -> CGPoint {
             let x = rect.width * CGFloat(s.date.timeIntervalSince(start) / snapshot.window)
             let t = (s.value - range.lowerBound) / max(range.upperBound - range.lowerBound, .ulpOfOne)
-            return CGPoint(x: x, y: rect.height * (1 - CGFloat(min(max(t, 0), 1))))
+            return CGPoint(x: x, y: rect.minY + rect.height * (1 - CGFloat(min(max(t, 0), 1))))
         }
         var stroke = Path()
         stroke.addLines(visible.map(point))
         if line.filled {
             var area = stroke
-            area.addLine(to: CGPoint(x: point(visible.last!).x, y: rect.height))
-            area.addLine(to: CGPoint(x: point(visible.first!).x, y: rect.height))
+            area.addLine(to: CGPoint(x: point(visible.last!).x, y: rect.maxY))
+            area.addLine(to: CGPoint(x: point(visible.first!).x, y: rect.maxY))
             area.closeSubpath()
             context.fill(area, with: .color(line.color.opacity(0.18)))
         }
