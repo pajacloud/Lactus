@@ -7,17 +7,28 @@ public struct LactusView: View {
     @Environment(\.scenePhase) private var scenePhase
     private let onClose: (() -> Void)?
     private let leading: AnyView?
+    private let onModules: (() -> Void)?
 
     /// `onClose`: když je Lactus vnořený v jiné aplikaci, ukáže se vlevo nahoře křížek.
     public init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
         self.leading = nil
+        self.onModules = nil
+    }
+
+    /// `onModules`: vpravo dole vedle lišty záložek přibude skleněné tlačítko ▦ (iOS 18+, role Hledat),
+    /// které vrátí do launcheru hostitelské aplikace. Na dosah palce, ne vlevo nahoře.
+    public init(onModules: @escaping () -> Void) {
+        self.onClose = nil
+        self.leading = nil
+        self.onModules = onModules
     }
 
     /// Vlastní prvek vlevo nahoře na každé obrazovce Lactusu, třeba přepínač modulů hostitelské aplikace.
     public init<Leading: View>(@ViewBuilder leading: () -> Leading) {
         self.onClose = nil
         self.leading = AnyView(leading())
+        self.onModules = nil
     }
 
     public var body: some View {
@@ -25,6 +36,7 @@ public struct LactusView: View {
             .environment(monitor)
             .environment(\.lactusClose, onClose.map(LactusClose.init))
             .environment(\.lactusLeading, leading)
+            .environment(\.lactusModules, onModules.map(LactusClose.init))
             .onAppear { monitor.start() }
             .onDisappear { monitor.stop() }
             .onChange(of: scenePhase) { _, phase in
@@ -45,6 +57,10 @@ private struct LactusCloseKey: EnvironmentKey {
     static let defaultValue: LactusClose? = nil
 }
 
+private struct LactusModulesKey: EnvironmentKey {
+    static let defaultValue: LactusClose? = nil
+}
+
 private struct LactusLeadingKey: EnvironmentKey {
     static let defaultValue: AnyView? = nil
 }
@@ -53,6 +69,11 @@ extension EnvironmentValues {
     var lactusClose: LactusClose? {
         get { self[LactusCloseKey.self] }
         set { self[LactusCloseKey.self] = newValue }
+    }
+
+    var lactusModules: LactusClose? {
+        get { self[LactusModulesKey.self] }
+        set { self[LactusModulesKey.self] = newValue }
     }
 
     var lactusLeading: AnyView? {
